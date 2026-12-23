@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import {
 	NodeConnectionTypes,
 	NodeOperationError,
@@ -406,7 +407,7 @@ async function run(this: IExecuteFunctions, i: number): Promise<unknown> {
 					method: 'POST',
 					path: '/v1/messages',
 					body,
-					headers: idempotencyKey.call(this, i),
+					headers: idempotencyKey.call(this, i, body),
 					// A rotated message names no session: the workspace's rotation picks it.
 					scoped: !body.rotate,
 				});
@@ -538,10 +539,16 @@ function messageBody(this: IExecuteFunctions, i: number): IDataObject {
 }
 
 // Retry On Fail runs the node again in the same execution; the same key makes the API answer
-// with the message it already queued instead of sending it twice.
-function idempotencyKey(this: IExecuteFunctions, i: number): IDataObject {
+// with the message it already queued instead of sending it twice. The run and the content are in
+// the key because a loop runs the node many times in one execution, each time with its first item.
+function idempotencyKey(this: IExecuteFunctions, i: number, body: IDataObject): IDataObject {
 	const execution = this.getExecutionId();
-	return execution ? { 'Idempotency-Key': `n8n-${execution}-${this.getNode().id}-${i}` } : {};
+	if (!execution) return {};
+	const run = this.evaluateExpression('{{ $runIndex }}', i) as number;
+	const content = createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 16);
+	return {
+		'Idempotency-Key': `n8n-${execution}-${this.getNode().id}-${run}-${i}-${content}`,
+	};
 }
 
 async function listMessages(this: IExecuteFunctions, i: number): Promise<unknown[]> {

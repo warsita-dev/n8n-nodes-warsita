@@ -14,6 +14,7 @@ function fakeContext({
 	params = {},
 	credentials = { apiKey: 'wsk_test', baseUrl: 'https://api.warsita.com' },
 	responses = [],
+	run = 0,
 } = {}) {
 	const calls = [];
 	const staticData = {};
@@ -25,6 +26,7 @@ function fakeContext({
 		getCredentials: async () => credentials,
 		getNode: () => ({ id: 'node-1', name: 'Warsita' }),
 		getExecutionId: () => 'exec-1',
+		evaluateExpression: () => run,
 		continueOnFail: () => false,
 		getNodeWebhookUrl: () => 'https://n8n.example.com/webhook/abc/webhook',
 		getWorkflowStaticData: () => staticData,
@@ -57,7 +59,7 @@ test('send builds the message body, adds an idempotency key and unwraps data', a
 	const [call] = ctx.calls;
 	assert.equal(call.method, 'POST');
 	assert.equal(call.url, 'https://api.warsita.com/v1/messages');
-	assert.equal(call.headers['Idempotency-Key'], 'n8n-exec-1-node-1-0');
+	assert.match(call.headers['Idempotency-Key'], /^n8n-exec-1-node-1-0-0-[0-9a-f]{16}$/);
 	assert.deepEqual(call.body, {
 		to: '+6281234567890',
 		document: {
@@ -68,6 +70,25 @@ test('send builds the message body, adds an idempotency key and unwraps data', a
 		mentions: ['+628111', '+628222'],
 		reply_to: { id: '3EB0ABC' },
 	});
+});
+
+test('a retry has the same idempotency key; another run of a loop or other content does not', async () => {
+	const params = {
+		resource: 'message',
+		operation: 'send',
+		to: '+6281234567890',
+		type: 'text',
+		text: 'Hi',
+	};
+	const key = async (options) => {
+		const ctx = fakeContext(options);
+		await new Warsita().execute.call(ctx);
+		return ctx.calls[0].headers['Idempotency-Key'];
+	};
+	const first = await key({ params });
+	assert.equal(await key({ params }), first);
+	assert.notEqual(await key({ params, run: 1 }), first);
+	assert.notEqual(await key({ params: { ...params, to: '+6289876543210' } }), first);
 });
 
 test('a poll takes one option per line', async () => {
@@ -130,7 +151,11 @@ test('a personal access token adds the session: in the body for POST, in the que
 });
 
 test('rotate sends without the session, and get needs none', async () => {
-	const credentials = { apiKey: 'wsp_token', sessionId: 'ses_a', baseUrl: 'https://api.warsita.com' };
+	const credentials = {
+		apiKey: 'wsp_token',
+		sessionId: 'ses_a',
+		baseUrl: 'https://api.warsita.com',
+	};
 	const send = fakeContext({
 		credentials,
 		params: {
